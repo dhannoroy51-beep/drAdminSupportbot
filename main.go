@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"log"
 	"net/http"
@@ -33,7 +34,9 @@ const welcomeMessage = `👋 Welcome to ⒹⓇ ADMIN!
 
 📩 HOW TO CONTACT US?
 
-আপনার সমস্যাটি বিস্তারিত লিখে অথবা ছবি, ভিডিও, Voice, Audio ও Document সহ এই Bot-এ পাঠিয়ে দিন।
+আপনার সমস্যাটি বিস্তারিত লিখে অথবা ছবি, ভিডিও, Audio ও Document সহ এই Bot-এ পাঠিয়ে দিন।
+
+⚠️ Voice Message গ্রহণ করা হয় না। অনুগ্রহ করে Text অথবা অন্য কোনো সমর্থিত মাধ্যমে যোগাযোগ করুন।
 
 আমাদের Admin আপনার মেসেজটি পর্যালোচনা করে সরাসরি আপনাকে Reply দেবেন।
 
@@ -273,6 +276,24 @@ func (b *Bot) sendMessage(chatID int64, text string) error {
 	return nil
 }
 
+// sendHTMLMessage sends Telegram HTML-formatted text. Dynamic values must be escaped.
+func (b *Bot) sendHTMLMessage(chatID int64, text string) error {
+	err := b.call("sendMessage", map[string]any{
+		"chat_id": chatID, "text": text, "parse_mode": "HTML",
+		"disable_web_page_preview": true,
+	}, nil)
+	if err != nil {
+		log.Printf("SEND HTML MESSAGE FAILED | chat_id=%d | %v", chatID, err)
+		return err
+	}
+	log.Printf("HTML MESSAGE SENT | chat_id=%d", chatID)
+	return nil
+}
+
+func codeText(value string) string {
+	return "<code>" + html.EscapeString(value) + "</code>"
+}
+
 func (b *Bot) registerUser(msg *Message) error {
 	if msg.From == nil {
 		return nil
@@ -343,8 +364,8 @@ func (b *Bot) forwardToAdmin(msg *Message) (string, error) {
 	}
 
 	log.Printf("MESSAGE FORWARDED | user_id=%d | ticket=%s | admin_message_id=%d", msg.Chat.ID, ticket.TicketID, forwarded.MessageID)
-	meta := fmt.Sprintf("🎫 SUPPORT TICKET: %s\n👤 User ID: %d\nℹ️ এই Ticket বন্ধ করতে মূল Forwarded Message-এ Reply করে /close পাঠান।", ticket.TicketID, msg.Chat.ID)
-	if err := b.sendMessage(b.adminID, meta); err != nil {
+	meta := fmt.Sprintf("🎫 SUPPORT TICKET: %s\n👤 User ID: %s\nℹ️ এই Ticket বন্ধ করতে মূল Forwarded Message-এ Reply করে /close পাঠান।", codeText(ticket.TicketID), codeText(strconv.FormatInt(msg.Chat.ID, 10)))
+	if err := b.sendHTMLMessage(b.adminID, meta); err != nil {
 		log.Printf("TICKET NOTICE FAILED | ticket=%s | %v", ticket.TicketID, err)
 	}
 	return ticket.TicketID, nil
@@ -401,7 +422,7 @@ func (b *Bot) sendAdminReply(msg *Message) {
 	}, &copied)
 	if err != nil {
 		log.Printf("ADMIN REPLY FAILED | user_id=%d | %v", mapping.UserID, err)
-		_ = b.sendMessage(b.adminID, fmt.Sprintf("❌ User %d-কে Reply পাঠানো যায়নি: %v", mapping.UserID, err))
+		_ = b.sendHTMLMessage(b.adminID, fmt.Sprintf("❌ User %s-কে Reply পাঠানো যায়নি: %s", codeText(strconv.FormatInt(mapping.UserID, 10)), html.EscapeString(err.Error())))
 		return
 	}
 
@@ -466,9 +487,9 @@ func (b *Bot) handleAdminCommand(msg *Message) bool {
 			return true
 		}
 		if ban {
-			_ = b.sendMessage(b.adminID, fmt.Sprintf("🚫 User %d successfully banned.", id))
+			_ = b.sendHTMLMessage(b.adminID, fmt.Sprintf("🚫 User %s successfully banned.", codeText(strconv.FormatInt(id, 10))))
 		} else {
-			_ = b.sendMessage(b.adminID, fmt.Sprintf("✅ User %d successfully unbanned.", id))
+			_ = b.sendHTMLMessage(b.adminID, fmt.Sprintf("✅ User %s successfully unbanned.", codeText(strconv.FormatInt(id, 10))))
 		}
 		return true
 	case "/users":
@@ -600,13 +621,13 @@ func (b *Bot) showTicketInfo(ticketID string, requesterID int64, admin bool) {
 		username = "@" + user.Username
 	}
 
-	text := fmt.Sprintf("🎫 SUPPORT TICKET DETAILS\n\nTicket ID: %s\nStatus: %s\nMessages: %d\nCreated: %s\nLast Updated: %s", ticket.TicketID, status, ticket.MessageCount, formatTime(ticket.CreatedAt), formatTime(ticket.UpdatedAt))
+	text := fmt.Sprintf("🎫 SUPPORT TICKET DETAILS\n\nTicket ID: %s\nStatus: %s\nMessages: %d\nCreated: %s\nLast Updated: %s", codeText(ticket.TicketID), status, ticket.MessageCount, formatTime(ticket.CreatedAt), formatTime(ticket.UpdatedAt))
 	chatID := requesterID
 	if admin {
 		chatID = b.adminID
-		text += fmt.Sprintf("\n\n👤 USER DETAILS\nName: %s\nUser ID: %d\nUsername: %s", name, ticket.UserID, username)
+		text += fmt.Sprintf("\n\n👤 USER DETAILS\nName: %s\nUser ID: %s\nUsername: %s", html.EscapeString(name), codeText(strconv.FormatInt(ticket.UserID, 10)), html.EscapeString(username))
 	}
-	_ = b.sendMessage(chatID, text)
+	_ = b.sendHTMLMessage(chatID, text)
 }
 
 func (b *Bot) showStats() {
@@ -654,7 +675,7 @@ func (b *Bot) showUserInfo(userID int64) {
 	}
 	b.mu.Unlock()
 	if !exists {
-		_ = b.sendMessage(b.adminID, fmt.Sprintf("❌ User %d database-এ পাওয়া যায়নি।", userID))
+		_ = b.sendHTMLMessage(b.adminID, fmt.Sprintf("❌ User %s database-এ পাওয়া যায়নি।", codeText(strconv.FormatInt(userID, 10))))
 		return
 	}
 	name := strings.TrimSpace(u.FirstName + " " + u.LastName)
@@ -671,10 +692,10 @@ func (b *Bot) showUserInfo(userID int64) {
 	}
 	ticketText := "কোনো Ticket নেই"
 	if hasTicket {
-		ticketText = fmt.Sprintf("%s (%s)\nMessages: %d", ticket.TicketID, ticket.Status, ticket.MessageCount)
+		ticketText = fmt.Sprintf("%s (%s)\nMessages: %d", codeText(ticket.TicketID), ticket.Status, ticket.MessageCount)
 	}
-	text := fmt.Sprintf("👤 USER DETAILS\n\nName: %s\nUser ID: %d\nUsername: %s\nStatus: %s\nJoined: %s\nLast Seen: %s\n\n🎫 Current/Last Ticket:\n%s\n\n💬 Admin Replies Delivered: %d", name, userID, username, status, formatTime(u.JoinedAt), formatTime(u.LastSeen), ticketText, replyCount)
-	_ = b.sendMessage(b.adminID, text)
+	text := fmt.Sprintf("👤 USER DETAILS\n\nName: %s\nUser ID: %s\nUsername: %s\nStatus: %s\nJoined: %s\nLast Seen: %s\n\n🎫 Current/Last Ticket:\n%s\n\n💬 Admin Replies Delivered: %d", html.EscapeString(name), codeText(strconv.FormatInt(userID, 10)), html.EscapeString(username), status, formatTime(u.JoinedAt), formatTime(u.LastSeen), ticketText, replyCount)
+	_ = b.sendHTMLMessage(b.adminID, text)
 }
 
 func (b *Bot) showReplyHistory(userID int64) {
@@ -696,16 +717,70 @@ func (b *Bot) showReplyHistory(userID int64) {
 		start = len(history) - limit
 	}
 	var out strings.Builder
-	fmt.Fprintf(&out, "🧾 ADMIN REPLY HISTORY\nUser ID: %d\nTotal Replies: %d\nShowing latest %d\n\n", userID, len(history), len(history)-start)
+	fmt.Fprintf(&out, "🧾 ADMIN REPLY HISTORY\nUser ID: %s\nTotal Replies: %d\nShowing latest %d\n\n", codeText(strconv.FormatInt(userID, 10)), len(history), len(history)-start)
 	for i := start; i < len(history); i++ {
 		h := history[i]
-		fmt.Fprintf(&out, "%d. Ticket: %s\nType: %s\nDate: %s", i-start+1, valueOr(h.TicketID, "Legacy ticket"), h.ContentType, formatTime(h.DeliveredAt))
+		fmt.Fprintf(&out, "%d. Ticket: %s\nType: %s\nDate: %s", i-start+1, codeText(valueOr(h.TicketID, "Legacy ticket")), html.EscapeString(h.ContentType), formatTime(h.DeliveredAt))
 		if h.ContentPreview != "" {
-			fmt.Fprintf(&out, "\nContent: %s", h.ContentPreview)
+			fmt.Fprintf(&out, "\nContent: %s", html.EscapeString(h.ContentPreview))
 		}
 		out.WriteString("\n\n")
 	}
-	_ = b.sendMessage(b.adminID, strings.TrimSpace(out.String()))
+	_ = b.sendHTMLMessage(b.adminID, strings.TrimSpace(out.String()))
+}
+
+// showUserTicketHistory lists only the requesting user's own tickets.
+func (b *Bot) showUserTicketHistory(userID int64, page int) {
+	b.mu.Lock()
+	byID := make(map[string]ticketRecord)
+	for id, ticket := range b.db.TicketRecords {
+		if ticket.UserID == userID {
+			byID[id] = ticket
+		}
+	}
+	// Include the current ticket for databases created by older versions.
+	if current, ok := b.db.Tickets[strconv.FormatInt(userID, 10)]; ok && current.TicketID != "" {
+		byID[current.TicketID] = current
+	}
+	b.mu.Unlock()
+
+	tickets := make([]ticketRecord, 0, len(byID))
+	for _, ticket := range byID {
+		tickets = append(tickets, ticket)
+	}
+	sort.Slice(tickets, func(i, j int) bool { return tickets[i].CreatedAt > tickets[j].CreatedAt })
+
+	const perPage = 10
+	total := len(tickets)
+	totalPages := (total + perPage - 1) / perPage
+	if totalPages == 0 {
+		_ = b.sendMessage(userID, "📂 আপনার এখনো কোনো Support Ticket নেই।\nসমস্যা জানাতে এখানে মেসেজ পাঠান।")
+		return
+	}
+	if page < 1 || page > totalPages {
+		_ = b.sendMessage(userID, fmt.Sprintf("❌ এই Page নেই। মোট Page: %d", totalPages))
+		return
+	}
+	start := (page - 1) * perPage
+	end := start + perPage
+	if end > total {
+		end = total
+	}
+
+	var out strings.Builder
+	fmt.Fprintf(&out, "🎫 <b>YOUR SUPPORT TICKET HISTORY</b>\nTotal Tickets: %d\nPage: %d/%d\n\n", total, page, totalPages)
+	for i := start; i < end; i++ {
+		t := tickets[i]
+		status := "🟢 OPEN"
+		if t.Status == "closed" {
+			status = "🔒 CLOSED"
+		}
+		fmt.Fprintf(&out, "%d. Ticket: %s\nStatus: %s\nMessages: %d\nCreated: %s\n\n", i+1, codeText(t.TicketID), status, t.MessageCount, formatTime(t.CreatedAt))
+	}
+	if page < totalPages {
+		fmt.Fprintf(&out, "পরের Page দেখতে: <code>/history %d</code>", page+1)
+	}
+	_ = b.sendHTMLMessage(userID, strings.TrimSpace(out.String()))
 }
 
 func (b *Bot) closeTicketForReply(adminForwardedMessageID int64) {
@@ -744,8 +819,8 @@ func (b *Bot) closeTicketForReply(adminForwardedMessageID int64) {
 		_ = b.sendMessage(b.adminID, "❌ Ticket বন্ধ হয়েছে কিন্তু Database save failed: "+err.Error())
 		return
 	}
-	_ = b.sendMessage(b.adminID, fmt.Sprintf("🔒 Ticket %s successfully closed for User %d.", ticket.TicketID, mapping.UserID))
-	if err := b.sendMessage(mapping.UserID, fmt.Sprintf("🔒 আপনার Support Ticket %s বন্ধ করা হয়েছে। নতুন কোনো সমস্যা হলে আবার এই Bot-এ মেসেজ পাঠাতে পারেন।\n\n— ⒹⓇ ADMIN", ticket.TicketID)); err != nil {
+	_ = b.sendHTMLMessage(b.adminID, fmt.Sprintf("🔒 Ticket %s successfully closed for User %s.", codeText(ticket.TicketID), codeText(strconv.FormatInt(mapping.UserID, 10))))
+	if err := b.sendHTMLMessage(mapping.UserID, fmt.Sprintf("🔒 আপনার Support Ticket %s বন্ধ করা হয়েছে। নতুন কোনো সমস্যা হলে আবার এই Bot-এ মেসেজ পাঠাতে পারেন।\n\n— ⒹⓇ ADMIN", codeText(ticket.TicketID))); err != nil {
 		log.Printf("TICKET CLOSE NOTICE FAILED | user_id=%d | %v", mapping.UserID, err)
 	}
 }
@@ -808,12 +883,12 @@ func (b *Bot) showUsers(page int) {
 		if banned[strconv.FormatInt(u.ChatID, 10)] {
 			status = "🔴 Banned"
 		}
-		fmt.Fprintf(&out, "%d. %s\nID: %d\nUsername: %s\nStatus: %s\n\n", i+1, name, u.ChatID, username, status)
+		fmt.Fprintf(&out, "%d. %s\nID: %s\nUsername: %s\nStatus: %s\n\n", i+1, html.EscapeString(name), codeText(strconv.FormatInt(u.ChatID, 10)), html.EscapeString(username), status)
 	}
 	if page < totalPages {
 		fmt.Fprintf(&out, "পরের Page: /users %d", page+1)
 	}
-	_ = b.sendMessage(b.adminID, strings.TrimSpace(out.String()))
+	_ = b.sendHTMLMessage(b.adminID, strings.TrimSpace(out.String()))
 }
 
 func (b *Bot) handleUpdate(update Update) {
@@ -859,8 +934,35 @@ func (b *Bot) handleUpdate(update Update) {
 		return
 	}
 
+	// Voice messages from users are not accepted in this support chat.
+	// Audio files remain supported; only Telegram voice-note messages are blocked.
+	if len(msg.Voice) > 0 && string(msg.Voice) != "null" {
+		_ = b.sendMessage(msg.Chat.ID, "⚠️ এই Support Chat-এ Voice Message গ্রহণ করা হয় না। অনুগ্রহ করে আপনার সমস্যাটি Text হিসেবে লিখে পাঠান অথবা ছবি/ভিডিও/Document ব্যবহার করুন।")
+		log.Printf("VOICE MESSAGE REJECTED | user_id=%d | message_id=%d", msg.Chat.ID, msg.MessageID)
+		return
+	}
+
 	if command == "/start" {
 		_ = b.sendMessage(msg.Chat.ID, welcomeMessage+"\n\n🎫 আপনার Support Token দেখতে /ticket TOKEN পাঠান।")
+		return
+	}
+
+	// Users can view only their own ticket history.
+	if command == "/history" {
+		page := 1
+		if len(args) > 1 {
+			_ = b.sendMessage(msg.Chat.ID, "ব্যবহার: /history অথবা /history 2")
+			return
+		}
+		if len(args) == 1 {
+			p, err := strconv.Atoi(args[0])
+			if err != nil || p < 1 {
+				_ = b.sendMessage(msg.Chat.ID, "Page number অবশ্যই 1 বা তার বেশি হতে হবে।")
+				return
+			}
+			page = p
+		}
+		b.showUserTicketHistory(msg.Chat.ID, page)
 		return
 	}
 
@@ -885,7 +987,7 @@ func (b *Bot) handleUpdate(update Update) {
 		_ = b.sendMessage(msg.Chat.ID, "❌ আপনার মেসেজ Admin-এর কাছে পাঠানো যায়নি। দয়া করে আবার চেষ্টা করুন।")
 		return
 	}
-	_ = b.sendMessage(msg.Chat.ID, fmt.Sprintf("✅ আপনার মেসেজ Admin-এর কাছে পৌঁছে গেছে।\n🎫 Ticket ID: %s\nআপনার Ticket-এর অবস্থা জানতে /ticket %s পাঠান।", ticketID, ticketID))
+	_ = b.sendHTMLMessage(msg.Chat.ID, fmt.Sprintf("✅ আপনার মেসেজ Admin-এর কাছে পৌঁছে গেছে।\n🎫 Ticket ID: %s\nআপনার Ticket-এর অবস্থা জানতে <code>/ticket %s</code> পাঠান।", codeText(ticketID), html.EscapeString(ticketID)))
 }
 
 func (b *Bot) startPolling() {
