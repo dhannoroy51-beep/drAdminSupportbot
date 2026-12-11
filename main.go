@@ -18,7 +18,7 @@ import (
 
 const dataFile = "support_data.json"
 
-const welcomeMessage = `👋 Welcome to ⒹⓇ support !
+const welcomeMessage = `👋 Welcome to ⒹⓇ ADMIN!
 
 স্বাগতম আমাদের Official Support Center-এ।
 
@@ -127,13 +127,14 @@ type replyHistoryRecord struct {
 }
 
 type database struct {
-	Users        map[string]userRecord   `json:"users"`
-	Banned       map[string]bool         `json:"banned"`
-	ReplyMap     map[string]int64        `json:"reply_map"` // legacy mapping compatibility
-	ReplyTickets map[string]replyMapping `json:"reply_tickets"`
-	Tickets      map[string]ticketRecord `json:"tickets"` // current ticket per user
-	TicketSeq    int64                   `json:"ticket_seq"`
-	ReplyHistory []replyHistoryRecord    `json:"reply_history"`
+	Users         map[string]userRecord   `json:"users"`
+	Banned        map[string]bool         `json:"banned"`
+	ReplyMap      map[string]int64        `json:"reply_map"` // legacy mapping compatibility
+	ReplyTickets  map[string]replyMapping `json:"reply_tickets"`
+	Tickets       map[string]ticketRecord `json:"tickets"`        // current ticket per user (legacy/current pointer)
+	TicketRecords map[string]ticketRecord `json:"ticket_records"` // all tickets indexed by ticket ID
+	TicketSeq     int64                   `json:"ticket_seq"`
+	ReplyHistory  []replyHistoryRecord    `json:"reply_history"`
 }
 
 type Bot struct {
@@ -151,12 +152,13 @@ func newBot(token string, adminID int64) (*Bot, error) {
 		adminID: adminID,
 		client:  &http.Client{Timeout: 40 * time.Second},
 		db: database{
-			Users:        make(map[string]userRecord),
-			Banned:       make(map[string]bool),
-			ReplyMap:     make(map[string]int64),
-			ReplyTickets: make(map[string]replyMapping),
-			Tickets:      make(map[string]ticketRecord),
-			ReplyHistory: make([]replyHistoryRecord, 0),
+			Users:         make(map[string]userRecord),
+			Banned:        make(map[string]bool),
+			ReplyMap:      make(map[string]int64),
+			ReplyTickets:  make(map[string]replyMapping),
+			Tickets:       make(map[string]ticketRecord),
+			TicketRecords: make(map[string]ticketRecord),
+			ReplyHistory:  make([]replyHistoryRecord, 0),
 		},
 	}
 	if err := b.loadDatabase(); err != nil {
@@ -189,6 +191,17 @@ func (b *Bot) loadDatabase() error {
 	}
 	if b.db.Tickets == nil {
 		b.db.Tickets = make(map[string]ticketRecord)
+	}
+	if b.db.TicketRecords == nil {
+		b.db.TicketRecords = make(map[string]ticketRecord)
+	}
+	// Migrate existing current-ticket records into the searchable ticket archive.
+	for _, ticket := range b.db.Tickets {
+		if ticket.TicketID != "" {
+			if _, exists := b.db.TicketRecords[ticket.TicketID]; !exists {
+				b.db.TicketRecords[ticket.TicketID] = ticket
+			}
+		}
 	}
 	if b.db.ReplyHistory == nil {
 		b.db.ReplyHistory = make([]replyHistoryRecord, 0)
@@ -320,6 +333,7 @@ func (b *Bot) forwardToAdmin(msg *Message) (string, error) {
 	ticket.MessageCount++
 	ticket.UpdatedAt = now.Unix()
 	b.db.Tickets[userKey] = ticket
+	b.db.TicketRecords[ticket.TicketID] = ticket
 	b.db.ReplyMap[adminMessageKey] = msg.Chat.ID
 	b.db.ReplyTickets[adminMessageKey] = replyMapping{UserID: msg.Chat.ID, TicketID: ticket.TicketID}
 	err := b.saveDatabaseLocked()
@@ -434,7 +448,7 @@ func (b *Bot) handleAdminCommand(msg *Message) bool {
 	}
 	switch command {
 	case "/help":
-		_ = b.sendMessage(b.adminID, "ⒹⓇ ADMIN PANEL\n\n/ban USER_ID — Ban user\n/unban USER_ID — Unban user\n/users [PAGE] — User list\n/stats — User & ticket statistics\n/info USER_ID — User details\n/history USER_ID — Admin reply history\n/close — Close ticket (reply to that user's forwarded message)\n/help — Show commands")
+		_ = b.sendMessage(b.adminID, "ⒹⓇ ADMIN PANEL\n\n/ban USER_ID — Ban user\n/unban USER_ID — Unban user\n/users [PAGE] — User list\n/stats — User & ticket statistics\n/info USER_ID — User details\n/history USER_ID — Admin reply history\n/search USER_ID|TICKET_ID — Search user/ticket\n/close — Close ticket (reply to that user's forwarded message)\n/help — Show commands")
 		return true
 	case "/ban", "/unban":
 		if len(args) != 1 {
@@ -504,6 +518,13 @@ func (b *Bot) handleAdminCommand(msg *Message) bool {
 		}
 		b.showReplyHistory(id)
 		return true
+	case "/search":
+		if len(args) != 1 {
+			_ = b.sendMessage(b.adminID, "ব্যবহার:\n/search USER_ID\n/search DR-YYMMDD-000001")
+			return true
+		}
+		b.searchAdmin(args[0])
+		return true
 	case "/close":
 		if len(args) != 0 {
 			_ = b.sendMessage(b.adminID, "ব্যবহার: মূল Forwarded Message-এ Reply করে শুধু /close পাঠান।")
@@ -519,6 +540,75 @@ func (b *Bot) handleAdminCommand(msg *Message) bool {
 	return false
 }
 
+// searchAdmin accepts either a numeric Telegram user ID or a support ticket token.
+func (b *Bot) searchAdmin(query string) {
+	query = strings.TrimSpace(query)
+	if id, err := strconv.ParseInt(query, 10, 64); err == nil && id > 0 {
+		b.showUserInfo(id)
+		return
+	}
+	if strings.HasPrefix(strings.ToUpper(query), "DR-") {
+		b.showTicketInfo(strings.ToUpper(query), 0, true)
+		return
+	}
+	_ = b.sendMessage(b.adminID, "❌ Search বুঝতে পারিনি। User ID অথবা Support Ticket Token দিন।\nউদাহরণ: /search 8225900045\n/search DR-261211-000001")
+}
+
+// showTicketInfo shows a ticket. requesterID=0 means an admin lookup;
+// otherwise the ticket must belong to that user.
+func (b *Bot) showTicketInfo(ticketID string, requesterID int64, admin bool) {
+	b.mu.Lock()
+	var ticket ticketRecord
+	found := false
+	if candidate, ok := b.db.TicketRecords[ticketID]; ok {
+		ticket = candidate
+		found = true
+	} else {
+		for _, candidate := range b.db.Tickets {
+			if strings.EqualFold(candidate.TicketID, ticketID) {
+				ticket = candidate
+				found = true
+				break
+			}
+		}
+	}
+	var user userRecord
+	if found {
+		user = b.db.Users[strconv.FormatInt(ticket.UserID, 10)]
+	}
+	b.mu.Unlock()
+
+	if !found || (!admin && ticket.UserID != requesterID) {
+		if admin {
+			_ = b.sendMessage(b.adminID, "❌ এই Support Ticket পাওয়া যায়নি।")
+		} else {
+			_ = b.sendMessage(requesterID, "❌ এই Support Token আপনার Account-এর সঙ্গে মেলেনি অথবা Ticket পাওয়া যায়নি।")
+		}
+		return
+	}
+
+	status := "🟢 OPEN"
+	if ticket.Status == "closed" {
+		status = "🔒 CLOSED"
+	}
+	name := strings.TrimSpace(user.FirstName + " " + user.LastName)
+	if name == "" {
+		name = "Unknown"
+	}
+	username := "N/A"
+	if user.Username != "" {
+		username = "@" + user.Username
+	}
+
+	text := fmt.Sprintf("🎫 SUPPORT TICKET DETAILS\n\nTicket ID: %s\nStatus: %s\nMessages: %d\nCreated: %s\nLast Updated: %s", ticket.TicketID, status, ticket.MessageCount, formatTime(ticket.CreatedAt), formatTime(ticket.UpdatedAt))
+	chatID := requesterID
+	if admin {
+		chatID = b.adminID
+		text += fmt.Sprintf("\n\n👤 USER DETAILS\nName: %s\nUser ID: %d\nUsername: %s", name, ticket.UserID, username)
+	}
+	_ = b.sendMessage(chatID, text)
+}
+
 func (b *Bot) showStats() {
 	b.mu.Lock()
 	totalUsers := len(b.db.Users)
@@ -529,7 +619,11 @@ func (b *Bot) showStats() {
 		}
 	}
 	openTickets, closedTickets := 0, 0
-	for _, ticket := range b.db.Tickets {
+	ticketSource := b.db.TicketRecords
+	if len(ticketSource) == 0 {
+		ticketSource = b.db.Tickets
+	}
+	for _, ticket := range ticketSource {
 		if ticket.Status == "open" {
 			openTickets++
 		} else if ticket.Status == "closed" {
@@ -643,6 +737,7 @@ func (b *Bot) closeTicketForReply(adminForwardedMessageID int64) {
 	ticket.ClosedAt = time.Now().Unix()
 	ticket.UpdatedAt = ticket.ClosedAt
 	b.db.Tickets[userKey] = ticket
+	b.db.TicketRecords[ticket.TicketID] = ticket
 	err := b.saveDatabaseLocked()
 	b.mu.Unlock()
 	if err != nil {
@@ -728,13 +823,29 @@ func (b *Bot) handleUpdate(update Update) {
 	}
 	log.Printf("UPDATE RECEIVED | chat_id=%d | message_id=%d | text=%q", msg.Chat.ID, msg.MessageID, msg.Text)
 
+	command, args := parseCommand(msg.Text)
+
+	// Admin private chat: welcome, admin commands, ID/token search, and replies.
 	if msg.Chat.ID == b.adminID && msg.Chat.Type == "private" {
+		if command == "/start" {
+			_ = b.sendMessage(msg.Chat.ID, welcomeMessage+"\n\n🛠 Admin Commands দেখতে /help পাঠান।")
+			return
+		}
 		if b.handleAdminCommand(msg) {
 			return
+		}
+		// Admin may paste a user ID or ticket token directly without /search.
+		if msg.Text != "" {
+			trimmed := strings.TrimSpace(msg.Text)
+			if _, err := strconv.ParseInt(trimmed, 10, 64); err == nil || strings.HasPrefix(strings.ToUpper(trimmed), "DR-") {
+				b.searchAdmin(trimmed)
+				return
+			}
 		}
 		b.sendAdminReply(msg)
 		return
 	}
+
 	if msg.Chat.Type != "private" {
 		return
 	}
@@ -747,18 +858,34 @@ func (b *Bot) handleUpdate(update Update) {
 		_ = b.sendMessage(msg.Chat.ID, "🚫 দুঃখিত! আপনার Support ব্যবহারের অনুমতি বন্ধ করা হয়েছে।")
 		return
 	}
-	command, _ := parseCommand(msg.Text)
+
 	if command == "/start" {
-		_ = b.sendMessage(msg.Chat.ID, welcomeMessage)
+		_ = b.sendMessage(msg.Chat.ID, welcomeMessage+"\n\n🎫 আপনার Support Token দেখতে /ticket TOKEN পাঠান।")
 		return
 	}
+
+	// User can search ONLY by their own support ticket token.
+	if command == "/ticket" {
+		if len(args) != 1 {
+			_ = b.sendMessage(msg.Chat.ID, "ব্যবহার: /ticket DR-YYMMDD-000001")
+			return
+		}
+		b.showTicketInfo(strings.ToUpper(args[0]), msg.Chat.ID, false)
+		return
+	}
+	trimmedText := strings.TrimSpace(msg.Text)
+	if strings.HasPrefix(strings.ToUpper(trimmedText), "DR-") && !strings.ContainsAny(trimmedText, " \t\n") {
+		b.showTicketInfo(strings.ToUpper(trimmedText), msg.Chat.ID, false)
+		return
+	}
+
 	ticketID, err := b.forwardToAdmin(msg)
 	if err != nil {
 		log.Printf("FORWARD FAILED | user_id=%d | %v", msg.Chat.ID, err)
 		_ = b.sendMessage(msg.Chat.ID, "❌ আপনার মেসেজ Admin-এর কাছে পাঠানো যায়নি। দয়া করে আবার চেষ্টা করুন।")
 		return
 	}
-	_ = b.sendMessage(msg.Chat.ID, fmt.Sprintf("✅ আপনার মেসেজ Admin-এর কাছে পৌঁছে গেছে।\n🎫 Ticket ID: %s\nআমাদের Admin শীঘ্রই আপনাকে Reply দেবেন।", ticketID))
+	_ = b.sendMessage(msg.Chat.ID, fmt.Sprintf("✅ আপনার মেসেজ Admin-এর কাছে পৌঁছে গেছে।\n🎫 Ticket ID: %s\nআপনার Ticket-এর অবস্থা জানতে /ticket %s পাঠান।", ticketID, ticketID))
 }
 
 func (b *Bot) startPolling() {
