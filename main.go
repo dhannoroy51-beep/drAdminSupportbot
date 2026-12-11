@@ -15,9 +15,29 @@ import (
 	"strings"
 	"sync"
 	"time"
+	_ "time/tzdata"
 )
 
 const dataFile = "support_data.json"
+
+// Bangladesh Standard Time (BST), UTC+06:00. The time/tzdata import
+// embeds the IANA timezone database so Asia/Dhaka works on minimal hosts.
+var bangladeshLocation = func() *time.Location {
+	loc, err := time.LoadLocation("Asia/Dhaka")
+	if err != nil {
+		return time.FixedZone("BST", 6*60*60)
+	}
+	return loc
+}()
+
+func init() {
+	// Make default Go timestamps and log timestamps use Bangladesh time.
+	time.Local = bangladeshLocation
+}
+
+func bangladeshTime(t time.Time) time.Time {
+	return t.In(bangladeshLocation)
+}
 
 const welcomeMessage = `👋 Welcome to ⒹⓇ support.
 
@@ -45,7 +65,7 @@ const welcomeMessage = `👋 Welcome to ⒹⓇ support.
 আপনার সহযোগিতা ও ধৈর্যের জন্য ধন্যবাদ। আমরা যথাসাধ্য দ্রুত আপনাকে সাহায্য করার চেষ্টা করব।
 
 — Best Regards,
-ⒹⓇ Admin`
+ⒹⓇ ADMIN`
 
 type Chat struct {
 	ID   int64  `json:"id"`
@@ -339,7 +359,7 @@ func (b *Bot) forwardToAdmin(msg *Message) (string, error) {
 		return "", err
 	}
 
-	now := time.Now()
+	now := bangladeshTime(time.Now())
 	userKey := strconv.FormatInt(msg.Chat.ID, 10)
 	adminMessageKey := strconv.FormatInt(forwarded.MessageID, 10)
 	b.mu.Lock()
@@ -836,7 +856,7 @@ func formatTime(unix int64) string {
 	if unix <= 0 {
 		return "Unknown"
 	}
-	return time.Unix(unix, 0).Format("02 Jan 2006, 03:04 PM MST")
+	return time.Unix(unix, 0).In(bangladeshLocation).Format("02 Jan 2006, 03:04 PM MST")
 }
 
 func (b *Bot) showUsers(page int) {
