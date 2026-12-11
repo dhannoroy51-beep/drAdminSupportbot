@@ -45,14 +45,14 @@ const welcomeMessage = `👋 Welcome to ⒹⓇ support.
 
 আপনার যেকোনো সমস্যা, অভিযোগ অথবা সহযোগিতার জন্য আমরা এখানে আছি।
 
-💬 How can i help you ?
+💬 HOW CAN WE HELP YOU?
 
 • Account সংক্রান্ত সমস্যা
 • Payment ও Transaction সমস্যা
 • Technical Issue
 • অন্যান্য যেকোনো প্রশ্ন বা অভিযোগ
 
-📩 How to contact us ?
+📩 HOW TO CONTACT US?
 
 আপনার সমস্যাটি বিস্তারিত লিখে অথবা ছবি, ভিডিও, Audio ও Document সহ এই Bot-এ পাঠিয়ে দিন।
 
@@ -60,7 +60,7 @@ const welcomeMessage = `👋 Welcome to ⒹⓇ support.
 
 আমাদের Admin আপনার মেসেজটি পর্যালোচনা করে সরাসরি আপনাকে Reply দেবেন।
 
-🛡 Your support matters to us !
+🛡 YOUR SUPPORT MATTERS TO US!
 
 আপনার সহযোগিতা ও ধৈর্যের জন্য ধন্যবাদ। আমরা যথাসাধ্য দ্রুত আপনাকে সাহায্য করার চেষ্টা করব।
 
@@ -351,12 +351,12 @@ func (b *Bot) setBan(userID int64, banned bool) error {
 	return b.saveDatabaseLocked()
 }
 
-func (b *Bot) forwardToAdmin(msg *Message) (string, error) {
+func (b *Bot) forwardToAdmin(msg *Message) (string, bool, error) {
 	var forwarded sentMessage
 	if err := b.call("forwardMessage", map[string]any{
 		"chat_id": b.adminID, "from_chat_id": msg.Chat.ID, "message_id": msg.MessageID,
 	}, &forwarded); err != nil {
-		return "", err
+		return "", false, err
 	}
 
 	now := bangladeshTime(time.Now())
@@ -364,7 +364,8 @@ func (b *Bot) forwardToAdmin(msg *Message) (string, error) {
 	adminMessageKey := strconv.FormatInt(forwarded.MessageID, 10)
 	b.mu.Lock()
 	ticket := b.db.Tickets[userKey]
-	if ticket.Status != "open" {
+	isNewTicket := ticket.Status != "open"
+	if isNewTicket {
 		b.db.TicketSeq++
 		ticket = ticketRecord{
 			TicketID: fmt.Sprintf("DR-%s-%06d", now.Format("060102"), b.db.TicketSeq),
@@ -380,15 +381,21 @@ func (b *Bot) forwardToAdmin(msg *Message) (string, error) {
 	err := b.saveDatabaseLocked()
 	b.mu.Unlock()
 	if err != nil {
-		return "", fmt.Errorf("forward succeeded but ticket/mapping save failed: %w", err)
+		return "", false, fmt.Errorf("forward succeeded but ticket/mapping save failed: %w", err)
 	}
 
-	log.Printf("MESSAGE FORWARDED | user_id=%d | ticket=%s | admin_message_id=%d", msg.Chat.ID, ticket.TicketID, forwarded.MessageID)
-	meta := fmt.Sprintf("🎫 SUPPORT TICKET: %s\n👤 User ID: %s\nℹ️ এই Ticket বন্ধ করতে মূল Forwarded Message-এ Reply করে /close পাঠান।", codeText(ticket.TicketID), codeText(strconv.FormatInt(msg.Chat.ID, 10)))
-	if err := b.sendHTMLMessage(b.adminID, meta); err != nil {
-		log.Printf("TICKET NOTICE FAILED | ticket=%s | %v", ticket.TicketID, err)
+	log.Printf("MESSAGE FORWARDED | user_id=%d | ticket=%s | new_ticket=%t | admin_message_id=%d", msg.Chat.ID, ticket.TicketID, isNewTicket, forwarded.MessageID)
+
+	// Send ticket metadata to the admin only once, when a new ticket opens.
+	// Every later message in the same open ticket is forwarded without another notice.
+	if isNewTicket {
+		meta := fmt.Sprintf("🎫 SUPPORT TICKET: %s\n👤 User ID: %s\nℹ️ এই Ticket বন্ধ করতে মূল Forwarded Message-এ Reply করে /close পাঠান।", codeText(ticket.TicketID), codeText(strconv.FormatInt(msg.Chat.ID, 10)))
+		if err := b.sendHTMLMessage(b.adminID, meta); err != nil {
+			log.Printf("TICKET NOTICE FAILED | ticket=%s | %v", ticket.TicketID, err)
+		}
 	}
-	return ticket.TicketID, nil
+
+	return ticket.TicketID, isNewTicket, nil
 }
 
 func messageContentType(msg *Message) string {
@@ -1001,13 +1008,20 @@ func (b *Bot) handleUpdate(update Update) {
 		return
 	}
 
-	ticketID, err := b.forwardToAdmin(msg)
+	ticketID, isNewTicket, err := b.forwardToAdmin(msg)
 	if err != nil {
 		log.Printf("FORWARD FAILED | user_id=%d | %v", msg.Chat.ID, err)
 		_ = b.sendMessage(msg.Chat.ID, "❌ আপনার মেসেজ Admin-এর কাছে পাঠানো যায়নি। দয়া করে আবার চেষ্টা করুন।")
 		return
 	}
-	_ = b.sendHTMLMessage(msg.Chat.ID, fmt.Sprintf("✅ আপনার মেসেজ Admin-এর কাছে পৌঁছে গেছে।\n🎫 Ticket ID: %s\nআপনার Ticket-এর অবস্থা জানতে <code>/ticket %s</code> পাঠান।", codeText(ticketID), html.EscapeString(ticketID)))
+
+	// Show the ticket token only on the first message of a new ticket.
+	// Keep confirmations for follow-up messages short and uncluttered.
+	if isNewTicket {
+		_ = b.sendHTMLMessage(msg.Chat.ID, fmt.Sprintf("✅ আপনার মেসেজ Admin-এর কাছে পৌঁছে গেছে।\n🎫 Ticket ID: %s\nআপনার Ticket-এর অবস্থা জানতে <code>/ticket %s</code> পাঠান।", codeText(ticketID), html.EscapeString(ticketID)))
+	} else {
+		_ = b.sendMessage(msg.Chat.ID, "✅ আপনার মেসেজটি Admin-এর কাছে পাঠানো হয়েছে।")
+	}
 }
 
 func (b *Bot) startPolling() {
