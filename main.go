@@ -19,20 +19,20 @@ import (
 
 const dataFile = "support_data.json"
 
-const welcomeMessage = `👋 Welcome to ⒹⓇ ADMIN!
+const welcomeMessage = `👋 Welcome to ⒹⓇ support.
 
 স্বাগতম আমাদের Official Support Center-এ।
 
 আপনার যেকোনো সমস্যা, অভিযোগ অথবা সহযোগিতার জন্য আমরা এখানে আছি।
 
-💬 HOW CAN WE HELP YOU?
+💬 How can i help you ?
 
 • Account সংক্রান্ত সমস্যা
 • Payment ও Transaction সমস্যা
 • Technical Issue
 • অন্যান্য যেকোনো প্রশ্ন বা অভিযোগ
 
-📩 HOW TO CONTACT US?
+📩 How to contact us ?
 
 আপনার সমস্যাটি বিস্তারিত লিখে অথবা ছবি, ভিডিও, Audio ও Document সহ এই Bot-এ পাঠিয়ে দিন।
 
@@ -40,12 +40,12 @@ const welcomeMessage = `👋 Welcome to ⒹⓇ ADMIN!
 
 আমাদের Admin আপনার মেসেজটি পর্যালোচনা করে সরাসরি আপনাকে Reply দেবেন।
 
-🛡 YOUR SUPPORT MATTERS TO US!
+🛡 Your support matters to us !
 
 আপনার সহযোগিতা ও ধৈর্যের জন্য ধন্যবাদ। আমরা যথাসাধ্য দ্রুত আপনাকে সাহায্য করার চেষ্টা করব।
 
 — Best Regards,
-ⒹⓇ ADMIN`
+ⒹⓇ Admin`
 
 type Chat struct {
 	ID   int64  `json:"id"`
